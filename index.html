@@ -10,6 +10,35 @@
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192x192.png">
     <meta name="theme-color" content="#7b2ff7">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script>
+    // ===== DESEMPENHO: "modo leve" para celulares fracos (mesmo padrao do DigitaHinos Violino) =====
+    // Prioridade: ?lite=1 / ?lite=0 (so nesta visita) > escolha do botao (guardada) > automatico
+    // em aparelho fraco (pouca memoria / poucos nucleos). O botao no topo forca ligado/desligado.
+    window.LITE=(function(){
+        try{ var q=new URLSearchParams(location.search).get('lite'); if(q==='1') return true; if(q==='0') return false; }catch(e){}
+        try{ var v=localStorage.getItem('piano-lite'); if(v==='1') return true; if(v==='0') return false; }catch(e){}
+        var mem=navigator.deviceMemory||0, cores=navigator.hardwareConcurrency||0;
+        return (mem>0&&mem<=2)||(cores>0&&cores<=4);
+    })();
+    if(window.LITE) document.documentElement.classList.add('lite');
+    // Audio no modo leve: buffer grande ("playback") + antecedencia maior no agendamento,
+    // para o som nao picotar quando o celular demora a desenhar um quadro.
+    if(window.LITE&&window.Tone){
+        try{
+            var ctx=new Tone.Context({latencyHint:'playback', lookAhead:0.6});
+            Tone.setContext(ctx); ctx.lookAhead=0.6;
+            try{ ctx.rawContext.addEventListener('statechange',function(){ if(ctx.rawContext.state!=='running'&&!document.hidden){ try{ ctx.rawContext.resume(); }catch(e){} } }); }catch(e){}
+            document.addEventListener('visibilitychange',function(){ if(!document.hidden&&ctx.rawContext.state!=='running'){ try{ ctx.rawContext.resume(); }catch(e){} } });
+        }catch(e){ console.warn('contexto de audio padrao', e); }
+    }
+    // Desenho: sombras/brilhos (shadowBlur) sao o recurso mais pesado do canvas em celular fraco
+    if(window.LITE&&window.CanvasRenderingContext2D){
+        try{
+            var d=Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype,'shadowBlur');
+            if(d&&d.set) Object.defineProperty(CanvasRenderingContext2D.prototype,'shadowBlur',{configurable:true,enumerable:d.enumerable,get:d.get,set:function(){ d.set.call(this,0); }});
+        }catch(e){}
+    }
+    </script>
     <style>
         @import url('https://cdn.jsdelivr.net/fontsource/fonts/inter@5/latin.css');
 
@@ -90,6 +119,16 @@
             transition:all 0.2s; flex-shrink:0;
         }
         .theme-btn:hover { background:var(--bg-btn-hover); transform:scale(1.1); }
+        /* MODO LEVE (html.lite): sem animacoes/transicoes/sombras/backdrop-filter.
+           Nao muda cores nem layout; so tira o trabalho pesado de desenho. */
+        html.lite *, html.lite *::before, html.lite *::after {
+            animation:none !important; transition:none !important;
+            box-shadow:none !important; text-shadow:none !important;
+            backdrop-filter:none !important; -webkit-backdrop-filter:none !important;
+        }
+        html.lite .spinner { animation:spin 0.8s linear infinite !important; }
+        .offline-btn { white-space:nowrap; }
+        .offline-btn[disabled] { opacity:.65; cursor:wait; }
 
         /* VIEWS */
         .view { display:none; flex:1; flex-direction:column; overflow:hidden; min-height:0; }
@@ -470,6 +509,8 @@
         <button class="tab-btn" id="btnPdf" title="Gerar PDF (acordes, arpejo ou partitura)">📄 <span>PDF</span></button>
         <div class="synth-badge" id="synthBadge"><span class="dot"></span>Carregando…</div>
         <span class="file-name" id="fileName"></span>
+        <button class="tab-btn offline-btn" data-offline-btn title="Baixar os audios do piano para tocar sem internet (cerca de 2 MB)">⬇ <span>Baixar áudios para usar offline</span></button>
+        <button class="theme-btn" id="liteBtn" title="Modo leve: para celulares fracos (som sem picotar)" aria-pressed="false">⚡</button>
         <button class="theme-btn" id="themeBtn" title="Alternar modo claro/escuro">🌙</button>
         <label class="file-label">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -509,6 +550,7 @@
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
                         PIX — Apoiar
                     </button>
+                    <button class="btn-install offline-btn" data-offline-btn title="Baixar os audios do piano para tocar sem internet (cerca de 2 MB)">⬇ Baixar áudios para usar offline</button>
                     <button class="btn-install hidden pwa-only" id="btnInstall">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         Instalar App
@@ -1401,9 +1443,11 @@ async function getOutChain(){
     let head=Tone.getDestination();
     try{
         const limiter=new Tone.Limiter(-1).connect(head); head=limiter;
-        const reverb=new Tone.Reverb({decay:2.2,preDelay:0.012,wet:0.16}).connect(head);
-        await reverb.generate();
-        head=reverb;
+        if(!window.LITE){   // reverb (convolucao) e pesado: no modo leve fica desligado
+            const reverb=new Tone.Reverb({decay:2.2,preDelay:0.012,wet:0.16}).connect(head);
+            await reverb.generate();
+            head=reverb;
+        }
     }catch(e){}
     outChain=head; return head;
 }
@@ -1414,7 +1458,7 @@ function loadPianoFrom(base,out){
         let smp;
         try{
             smp=new Tone.Sampler({
-                urls:pianoUrls(), baseUrl:base, release:1.2,
+                urls:pianoUrls(), baseUrl:base, release:(window.LITE?0.8:1.2),
                 onload:()=>{ if(done){ try{smp.dispose();}catch(e){} return; } done=true; clearTimeout(t); resolve(smp); },
                 onerror:err=>{ if(!done){ done=true; clearTimeout(t); try{smp.dispose();}catch(e){} reject(err||new Error('erro')); } }
             }).connect(out);
@@ -1465,7 +1509,7 @@ window.addEventListener('online',()=>{ if(!state.piano){ samplerPromise=null; in
 
 // ======================== CANVAS RESIZE ========================
 function resizeCanvases(){
-    const dpr=window.devicePixelRatio||1;
+    const dpr=Math.min(window.devicePixelRatio||1, window.LITE?1.5:2.5);   // menos pixels = menos trabalho por quadro
     const mr=canvasContainer.getBoundingClientRect();
     mainCanvas.width=mr.width*dpr; mainCanvas.height=mr.height*dpr;
     mainCanvas.style.width=mr.width+'px'; mainCanvas.style.height=mr.height+'px';
@@ -2102,11 +2146,17 @@ function seekTo(newTime){
 }
 
 // ======================== ANIMATION (sync via Transport) ========================
+let _lastDraw=0;
 function animate(){
     if(!state.isPlaying) return;
     // Transport.seconds = time elapsed since Transport.start(), not scaled by speed
     state.currentTime = state.pausedAt + Tone.Transport.seconds * state.speed;
     if(state.currentTime>=state.duration){ stopPlayback(); if(state.preview) setTimeout(()=>openProModal('Fim da prévia grátis. Libere o hino completo com a versão Pro.'),250); return; }
+    if(window.LITE){   // modo leve: desenha no max. ~30 quadros/s (o som continua exato, o relogio e o do audio)
+        const t=performance.now();
+        if(t-_lastDraw<32){ state.animFrameId=requestAnimationFrame(animate); return; }
+        _lastDraw=t;
+    }
     updateUI(); drawScene();
     state.animFrameId=requestAnimationFrame(animate);
 }
@@ -3618,6 +3668,102 @@ themeBtn.addEventListener('click',()=>{
     if(state.midiLoaded) drawScene(); else { resizeCanvases(); }
 });
 
+// ======================== MODO LEVE (celulares fracos) ========================
+(function initLite(){
+    const b=document.getElementById('liteBtn'); if(!b) return;
+    const paint=()=>{ b.style.opacity=window.LITE?'1':'.45'; b.style.boxShadow=window.LITE?'0 0 0 2px #00d2ff inset':'none'; b.setAttribute('aria-pressed',window.LITE?'true':'false'); };
+    paint();
+    b.addEventListener('click',()=>{
+        const novo=!window.LITE;
+        const msg=novo?'Ligar o MODO LEVE?\nDeixa o app mais leve e o som sem picotar em celulares fracos (sem reverb e com animação mais simples).\n\nO app será reiniciado.'
+                      :'Desligar o MODO LEVE?\nVolta o visual completo e o reverb.\n\nO app será reiniciado.';
+        if(!confirm(msg)) return;
+        try{ localStorage.setItem('piano-lite',novo?'1':'0'); }catch(e){}
+        try{ const u=new URL(location.href); u.searchParams.delete('lite'); history.replaceState(null,'',u); }catch(e){}
+        location.reload();
+    });
+})();
+
+// ======================== AUDIOS OFFLINE ========================
+// Pre-baixa os 30 audios do piano (Salamander, ~1,9 MB) para o Cache Storage.
+// O nome do cache precisa ser o mesmo do sw.js (AUDIO_CACHE): ele NAO e apagado
+// quando o app atualiza, entao o download continua valendo nas versoes seguintes.
+const AUDIO_CACHE='digitahinos-piano-audios-v1';
+const TONE_JS_URL='https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js';
+function offlineUrls(){ return Object.values(pianoUrls()).map(f=>PIANO_SOURCES[0]+f); }
+function paintOfflineBtns(txt,disabled){
+    document.querySelectorAll('[data-offline-btn]').forEach(b=>{
+        b.disabled=!!disabled;
+        const sp=b.querySelector('span'); if(sp) sp.textContent=txt; else b.textContent=txt;
+    });
+}
+async function offlineCount(){
+    if(!('caches' in window)) return -1;
+    try{
+        const cache=await caches.open(AUDIO_CACHE), urls=offlineUrls();
+        let n=0; for(const u of urls){ if(await cache.match(u)) n++; }
+        return n;
+    }catch(e){ return -1; }
+}
+let _offlineBusy=false;
+async function downloadAudiosOffline(){
+    if(_offlineBusy) return;
+    const files=Object.values(pianoUrls()), total=files.length;
+    if(!('caches' in window)){
+        // Sem Cache Storage (ex.: APK nativo / pagina sem HTTPS): pelo menos carrega
+        // o piano agora; o offline de verdade aqui precisa dos sons dentro do app.
+        toast('Neste aparelho o cache offline não está disponível; carregando o piano…');
+        try{ await initSampler(); }catch(e){}
+        return;
+    }
+    _offlineBusy=true;
+    let done=0, ok=0;
+    const show=()=>paintOfflineBtns('Baixando áudios… '+done+'/'+total,true);
+    show();
+    try{ if(navigator.storage&&navigator.storage.persist) await navigator.storage.persist(); }catch(e){}
+    try{
+        const cache=await caches.open(AUDIO_CACHE);
+        // Tone.js junto: sem ele nao ha som offline (o sw.js ja tenta guardar na instalacao)
+        try{ if(!(await cache.match(TONE_JS_URL))){ const r=await fetch(TONE_JS_URL); if(r.ok) await cache.put(TONE_JS_URL,r); } }catch(e){}
+        let i=0;
+        const worker=async()=>{
+            while(i<files.length){
+                const f=files[i++], key=PIANO_SOURCES[0]+f;
+                try{
+                    if(await cache.match(key)){ ok++; }
+                    else{
+                        let saved=false;
+                        for(const base of PIANO_SOURCES){   // fonte principal, depois o espelho
+                            try{
+                                const r=await fetch(base+f);
+                                if(r.ok){ await cache.put(key,r); saved=true; break; }   // guarda sempre no endereco principal: e o que o piano pede primeiro
+                            }catch(e){}
+                        }
+                        if(saved) ok++;
+                    }
+                }catch(e){}
+                done++; show();
+            }
+        };
+        await Promise.all([worker(),worker(),worker(),worker()]);   // 4 por vez: rapido sem pesar no celular fraco
+    }catch(e){ /* falha geral: cai no aviso abaixo, o app continua funcionando */ }
+    _offlineBusy=false;
+    if(ok===total){
+        paintOfflineBtns('✓ Áudios offline ('+ok+'/'+total+')',false);
+        toast('Áudios baixados! O piano já toca sem internet ✓','success');
+        try{ if(!state.piano){ samplerPromise=null; initSampler(); } }catch(e){}
+    }else{
+        paintOfflineBtns('⚠ Áudios: '+ok+'/'+total+' — toque para tentar de novo',false);
+        toast('Não baixou tudo ('+ok+' de '+total+'). Confira a internet e toque no botão de novo.');
+    }
+}
+document.querySelectorAll('[data-offline-btn]').forEach(b=>b.addEventListener('click',downloadAudiosOffline));
+offlineCount().then(n=>{
+    const total=Object.values(pianoUrls()).length;
+    if(n===total) paintOfflineBtns('✓ Áudios offline ('+n+'/'+total+')',false);
+    else if(n>0) paintOfflineBtns('⬇ Baixar áudios para usar offline ('+n+'/'+total+' já baixados)',false);
+}).catch(()=>{});
+
 // ======================== SERVICE WORKER ========================
 if('serviceWorker' in navigator && !document.documentElement.classList.contains('native')){
     window.addEventListener('load',()=>{
@@ -3644,7 +3790,20 @@ rebuildVoiceTabs();
 initSampler(); // start loading samples in background
 
 // Idle animation
+let _idleLast=0;
 function idleDraw(){
+    if(window.LITE){   // modo leve: fundo parado, sem particulas (redesenha no max. 2x/s)
+        const now=performance.now();
+        if(!state.midiLoaded && now-_idleLast>500){
+            _idleLast=now;
+            const w=canvasContainer.getBoundingClientRect().width, h=canvasContainer.getBoundingClientRect().height;
+            const bg=mainCtx.createLinearGradient(0,0,0,h);
+            if(isLight()){ bg.addColorStop(0,'#f0eef9'); bg.addColorStop(1,'#ede2d2'); }
+            else { bg.addColorStop(0,'#0a0a1a'); bg.addColorStop(1,'#0f0f2a'); }
+            mainCtx.fillStyle=bg; mainCtx.fillRect(0,0,w,h);
+        }
+        requestAnimationFrame(idleDraw); return;
+    }
     if(!state.midiLoaded){
         const w=canvasContainer.getBoundingClientRect().width;
         const h=canvasContainer.getBoundingClientRect().height;

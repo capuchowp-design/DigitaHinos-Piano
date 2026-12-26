@@ -1,5 +1,8 @@
 // Mude este número a CADA publicação nova no GitHub (v3 -> v4 -> v5...)
-const CACHE_NAME = 'digitahinos-piano-v33';
+const CACHE_NAME = 'digitahinos-piano-v34';
+// Audios do piano baixados pelo botao "Baixar audios para usar offline" (index.html).
+// Cache separado e preservado nas atualizacoes do app: nao apagar no activate.
+const AUDIO_CACHE = 'digitahinos-piano-audios-v1';
 const CORE = ['./', './index.html', './manifest.json'];
 const EXTRA = [
   './icon-192x192.png', './icon-512x512.png', './apple-touch-icon.png', './favicon-32x32.png',
@@ -25,7 +28,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME && k !== AUDIO_CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -41,7 +44,7 @@ self.addEventListener('fetch', event => {
   if (url.hostname === 'tonejs.github.io' || (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/Tonejs/audio'))) {
     event.respondWith(
       caches.match(req).then(cached => cached || fetch(req).then(res => {
-        if (res && (res.status === 200 || res.type === 'opaque')) { const c = res.clone(); caches.open(CACHE_NAME).then(ca => ca.put(req, c)); }
+        if (res && (res.status === 200 || res.type === 'opaque')) { const c = res.clone(); caches.open(AUDIO_CACHE).then(ca => ca.put(req, c)); }
         return res;
       }))
     );
